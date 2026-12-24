@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""和 GitHub 私有仓库同步，本地只留脚本、说明和最新日报。
+"""和 GitHub 仓库同步，本地只留脚本、说明和最新日报。
 
 用法：
   python3 同步.py 取回          开工前跑：拉最新内容，把快照、打分表、日报放回本地
@@ -73,7 +73,7 @@ def publish(note):
         sys.exit("远端和本地对不上，本地数据没有动")
     clean()
     if not ok:
-        print("仓库不是私有的，文案/ 没有上传，只留在本地")
+        print("仓库是公开的，文案/ 没有上传，只留在本地")
     print(f"已上传 {head[:7]}，本地 {size()}\n{git('remote', 'get-url', 'origin').removesuffix('.git')}")
 
 
