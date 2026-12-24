@@ -4,7 +4,7 @@
 用法：python3 回测.py 题材名开头 平台 [样本.csv]
 匹配规则取自 02_题材表.csv。不给样本就用 快照/ 里的全部数据。
 过去每个时刻的赞数是按涨赞曲线倒推的：赞(t) = 现在的赞 × (1 - e^(-t/τ)) / (1 - e^(-现在/τ))。
-τ 取 6、12、24 小时各算一遍，三列一致才算稳。
+τ 取 12、24、36 小时各算一遍，三列一致才算稳。
 """
 import copy
 import datetime as dt
@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import 打分 as S
 
-TAUS = (6, 12, 24)
+TAUS = (12, 24, 36)
 
 
 def replay(vids, now, tau):
@@ -35,7 +35,10 @@ def main():
     name, plat = sys.argv[1:3]
     files = [Path(sys.argv[3])] if len(sys.argv) > 3 else None
     t = next(t for t in S.topics() if t["题材"].startswith(name) and t["平台"] == plat)
-    vids = sorted((v for v in S.load(files) if v["发布"] and S.match(v, t)), key=lambda v: v["发布"])
+    every = S.load(files)
+    S.mark_copies(every)
+    lvl = S.Level(every, S.all_topics())
+    vids = sorted((v for v in every if v["发布"] and S.match(v, t)), key=lambda v: v["发布"])
     end = max(v["obs"][-1][0] for v in vids)
     vids = [v for v in vids if (end - v["发布"]).days < 10]
     start = next(v for v in vids if v["赞"] >= S.P["爆点赞"][plat])
@@ -48,7 +51,7 @@ def main():
     while now < end + dt.timedelta(hours=6):
         at, got = min(now, end), []
         for x in TAUS:
-            r = S.score(replay(vids, at, x), at, {**S.P, "涨赞曲线小时": x})
+            r = S.score(replay(vids, at, x), at, lvl, {**S.P, "涨赞曲线小时": {plat: x}})
             firsts[x].setdefault(f"{r['阶段']}/{r['建议']}", at)
             got.append(f"{r['阶段']} / {r['建议']}")
         nxt = [v["赞"] for v in vids if at < v["发布"] <= at + dt.timedelta(hours=24) and v["作者id"] != start["作者id"]

@@ -2,9 +2,11 @@
 """读快照，找候选词，给题材打分。
 
 用法：
+  python3 打分.py 雷达 [批次号]   列出这一批里没归进任何题材的爆款，写进 05_雷达台账.csv 等着判断
   python3 打分.py 候选 [批次号]   从最近一批快照里找多个作者同时在用的词，写到 打分表/
   python3 打分.py 打分            按 02_题材表.csv 给每个题材打分，写到 打分表/，并生成日报草稿
 """
+import bisect
 import csv
 import datetime as dt
 import json
@@ -70,45 +72,136 @@ def curve(hours, tau):
     return 1 - math.exp(-max(hours, 0.5) / tau)
 
 
-def hourly(v, now):
-    """两次快照隔 3 小时以上就相减，否则用赞数除以发布时长。"""
+def age(v, now=None):
+    return ((now or v["obs"][-1][0]) - v["发布"]).total_seconds() / 3600
+
+
+def final(v):
+    """按涨赞曲线推到涨完时的赞数，新片旧片才能放在一起比。"""
+    return max(v["赞"], 1) / curve(max(age(v), 6), P["涨赞曲线小时"][v["平台"]])
+
+
+def hourly(v, tau):
+    """两次快照隔 3 小时以上就相减，否则按涨赞曲线在当前时刻的斜率估。"""
     t1, l1 = v["obs"][-1]
     for t0, l0 in reversed(v["obs"][:-1]):
         h = (t1 - t0).total_seconds() / 3600
         if h >= 3:
             return (l1 - l0) / h, "实测"
-    return l1 / max((t1 - v["发布"]).total_seconds() / 3600, 1), "估算"
+    x = max(age(v), 1) / tau
+    return l1 * math.exp(-x) / (tau * (1 - math.exp(-x))), "估算"
 
 
-def score(vids, now, p=P):
+def core(title):
+    """标题正文，去掉话题和“全片由××制作”。"""
+    return re.split(r"#|全片由|「?本作品|本片由|【?本内容", title)[0]
+
+
+def mark_copies(vids):
+    """不同作者、标题几乎一样、时长差不到 2 秒，后发的那条记为搬运。两个平台一起比。"""
+    by = defaultdict(list)
+    for v in vids:
+        t = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", core(v["标题"]) or v["标题"])[:40]
+        g = {t[i:i + 2] for i in range(len(t) - 1)}
+        if v["发布"] and len(g) >= 4 and str(v["时长"]).isdigit() and int(v["时长"]) > 5:
+            by[int(v["时长"])].append((v, g))
+    for d in list(by):
+        for v, g in by[d]:
+            for w, h in by[d] + by.get(d + 1, []):
+                if v["作者"] != w["作者"] and len(g & h) >= 0.6 * max(len(g), len(h)):
+                    max(v, w, key=lambda x: x["发布"])["搬运"] = True
+
+
+def ols(X, Y):
+    n = len(X[0])
+    m = [[sum(x[i] * x[j] for x in X) for j in range(n)] + [sum(x[i] * y for x, y in zip(X, Y))] for i in range(n)]
+    for i in range(n):
+        k = max(range(i, n), key=lambda r: abs(m[r][i]))
+        m[i], m[k] = m[k], m[i]
+        for r in range(n):
+            if r != i:
+                f = m[r][i] / m[i][i]
+                m[r] = [a - f * b for a, b in zip(m[r], m[i])]
+    return [m[i][n] / m[i][i] for i in range(n)]
+
+
+class Level:
+    """跟拍水平。
+
+    抖音：先按粉丝数和新旧算出这条平时该有多少赞，再看实际成绩在所有深挖样本里排第几（0 到 1，0.5 是平时水平）。
+    B站：普通 AI 视频两三天后中位只有几个赞，看按时间取的跟拍里有几成进了同期前一成。
+    """
+
+    def __init__(self, vids, rows):
+        deep = {t["深挖搜索词"] for t in rows if t["平台"] == "抖音" and t["深挖搜索词"]}
+        last = max(v["obs"][-1][0] for v in vids)
+        pool = [v for v in vids if v["平台"] == "抖音" and v["词"] & deep and self.usable(v) and (last - v["发布"]).days <= 30]
+        self.k = self.r = None
+        if len(pool) >= 100:
+            self.k = ols([self.feat(v) for v in pool], [math.log10(final(v)) for v in pool])
+            self.r = sorted(self.rest(v) for v in pool)
+        base = sorted(v["赞"] for v in vids if v["平台"] == "B站" and any("基线" in x for x in v["筛选"]))
+        self.line = max(base[int(len(base) * 0.9)], 20) if len(base) >= 80 else None
+
+    @staticmethod
+    def usable(v):
+        return v["发布"] and v["粉丝"] is not None and age(v) >= 12 and not v.get("搬运")
+
+    @staticmethod
+    def feat(v):
+        return 1, math.log10(v["粉丝"] + 100), 1 if age(v) <= 72 else 0
+
+    def rest(self, v):
+        return math.log10(final(v)) - sum(a * b for a, b in zip(self.k, self.feat(v)))
+
+    def rank(self, v):
+        return bisect.bisect_left(self.r, self.rest(v)) / len(self.r)
+
+    def of(self, plat, follow, now):
+        """返回 (水平, 说明)。样本不够时水平是 None。"""
+        if plat == "抖音" and self.r:
+            use = [v for v in follow if self.usable(v)]
+            new = [v for v in use if age(v, now) <= 72]
+            use, word = (new, "近三天") if len(new) >= 3 else (use, "")
+            if len(use) >= 3:
+                m = (sum(map(self.rank, use)) + 2) / (len(use) + 4)  # 往 0.5 收一点，免得三五条就下结论
+                return m, f"{word}{' ' if word else ''}{len(use)} 条跟拍平均 {m * 100:.0f} 分（同粉丝量的号平时是 50 分）"
+        if plat == "B站" and self.line:
+            use = [v for v in follow if any("最新" in x for x in v["筛选"]) and 24 <= age(v) <= 168]
+            if len(use) >= 5:
+                n = sum(v["赞"] >= self.line for v in use)
+                return (n + 1) / (len(use) + 10), f"近一周 {len(use)} 条跟拍里 {n} 条过 {int(self.line)} 赞（普通 AI 视频 10 条里 1 条）"
+        return None, "跟拍还太少，看不出普通号跟不跟得动"
+
+
+def score(vids, now, lvl, p=P):
     """给一个题材（同一平台的一组视频）打分。now 之后发布的视频不参与。"""
-    vs = sorted((v for v in vids if v["发布"] and v["发布"] <= now), key=lambda v: v["发布"])
-    out = {"视频数": len(vs), "作者数": len({v["作者id"] for v in vs})}
-    if len(vs) < 3 and not any(v["赞"] >= p["爆点赞"][v["平台"]] / 5 for v in vs):
+    every = sorted((v for v in vids if v["发布"] and v["发布"] <= now and (now - v["发布"]).days <= p["常青最多回看天"]), key=lambda v: v["发布"])
+    vs = [v for v in every if not v.get("搬运")]
+    out = {"视频数": len(vs), "作者数": len({v["作者id"] for v in vs}), "搬运条数": len(every) - len(vs)}
+    if not vs or len(vs) < 3 and not any(v["赞"] >= p["爆点赞"][v["平台"]] / 5 for v in vs):
         return {**out, "阶段": "样本不足", "建议": "继续看", "理由": f"只搜到 {len(vs)} 条，都没起量"}
-    plat, win, tau = vs[0]["平台"], p["窗口小时"], p["涨赞曲线小时"]
-    age = lambda v: (now - v["发布"]).total_seconds() / 3600
+    plat, win = vs[0]["平台"], p["窗口小时"]
+    tau = p["涨赞曲线小时"][plat]
     for v in vs:
-        v["每小时"], v["算法"] = hourly(v, now)
-        v["预计赞"] = v["赞"] / curve(age(v), tau) if age(v) >= 3 else v["赞"]
+        v["每小时"], v["算法"] = hourly(v, tau)
+        v["预计赞"] = v["赞"] / curve(age(v, now), tau) if age(v, now) >= 3 else v["赞"]
     hot_like, hot_rate = p["爆点赞"][plat], p["爆点每小时赞"][plat]
     hits = [v for v in vs if v["赞"] >= hot_like]
-    recent = [v for v in vs if age(v) <= win]
-    rec_auth = {v["作者id"] for v in recent}
+    recent = [v for v in vs if age(v, now) <= win]
     small = [v for v in vs if v["粉丝"] is not None and v["粉丝"] < p["小号粉丝上限"]]
-    small_old = [v for v in small if age(v) >= 12]
+    small_old = [v for v in small if age(v, now) >= 12]
     med = statistics.median(v["赞"] for v in small_old) if len(small_old) >= p["小号样本下限"] else None
     perday = defaultdict(int)
     for v in vs:
         perday[v["发布"].date()] += 1
-    days7 = [(now.date() - dt.timedelta(days=i)) for i in range(6, -1, -1)]
     weeks = {v["发布"].isocalendar()[:2] for v in hits}
     span = (vs[-1]["发布"] - vs[0]["发布"]).days
-    wide = [v for v in vs if "综合" in v.get("筛选", ())] or vs  # 一周内的搜索只有新片，不能拿来算新片占比
-    in7 = sum(age(v) <= 168 for v in wide) / len(wide)
+    wide = [v for v in vs if "综合" in v.get("筛选", ())] or vs  # 按时间搜的只有新片，不能拿来算新片占比
+    in7 = sum(age(v, now) <= 168 for v in wide) / len(wide)
     out.update({
-        "近7天每天新增": " ".join(str(perday[d]) for d in days7), "近48小时新作者": len(rec_auth),
-        "最高赞": int(max(v["赞"] for v in vs)),
+        "近7天每天新增": " ".join(str(perday[now.date() - dt.timedelta(days=i)]) for i in range(6, -1, -1)),
+        "近48小时新作者": len({v["作者id"] for v in recent}), "最高赞": int(max(v["赞"] for v in vs)),
         "小号条数": len(small), "小号中位赞": int(med) if med is not None else "",
         "小号最高赞": int(max((v["赞"] for v in small), default=0)) if small else "",
         "小号过万条数": sum(v["赞"] >= 10000 for v in small) if small else "",
@@ -126,20 +219,12 @@ def score(vids, now, p=P):
         own.sort(key=lambda v: (v is not start, v["发布"]))
         out.update({"起点": start["发布"].strftime("%m-%d %H:%M"), "起点作者": start["作者"], "起点链接": start["链接"],
                     "原创号后续": "、".join(f"{v['赞'] / 1e4:.1f}万" if v["赞"] >= 10000 else str(int(v["赞"])) for v in own)})
-    follow = []
-    if start:
-        # 跟拍：起点之后、不是原创号发的、发出满 12 小时的
-        follow = [v for v in vs if v["发布"] > start["发布"] and v["作者id"] != start["作者id"] and age(v) >= 12]
-        if follow:
-            out.update({"跟拍条数": len(follow), "跟拍过千条数": sum(v["赞"] >= p["跟拍过线赞"] for v in follow),
-                        "跟拍中位赞": int(statistics.median(v["赞"] for v in follow))})
-    # 现在跟还行不行，只看最近发的跟拍（发出 12 小时到 12+窗口小时）；不够 5 条才用全部
-    fresh = [v for v in follow if age(v) <= win + 12]
-    use, word = (fresh, "最近两天的跟拍") if len(fresh) >= p["小号样本下限"] else (follow, "跟拍")
-    ok = sum(v["赞"] >= p["跟拍过线赞"] for v in use)
-    rate = ok / len(use) if len(use) >= p["小号样本下限"] else None
-    if len(fresh) >= p["小号样本下限"]:
-        out.update({"最近跟拍条数": len(fresh), "最近跟拍过千条数": ok})
+    # 跟拍：不是原创号发的、起点之后的、不是搬运的
+    follow = [v for v in vs if not start or v["发布"] > start["发布"] and v["作者id"] != start["作者id"]]
+    m, words = lvl.of(plat, follow, now)
+    lo, hi = p["跟拍水平"].get(plat, (0, 1))
+    grade = "看不出" if m is None else "差" if m < lo else "好" if m >= hi else "平"
+    out.update({"跟拍水平": round(m, 2) if m is not None else "", "跟拍评级": grade, "跟拍说明": words})
     top = max(recent, key=lambda v: v["每小时"], default=None)
     if top:
         out.update({"最快每小时涨赞": int(top["每小时"]), "涨赞算法": top["算法"], "最快一条": top["链接"],
@@ -147,52 +232,43 @@ def score(vids, now, p=P):
     best = sorted(vs, key=lambda v: -v["赞"])[:5]
     secs = [int(v["时长"]) for v in best if str(v["时长"]).isdigit()]
     out["头部时长"] = "、".join(f"{x // 60}:{x % 60:02d}" for x in secs)
-    peak = max((v["预计赞"] for v in vs), default=0)
+    peak = max(v["预计赞"] for v in vs)
     rec_best = max((v["预计赞"] for v in recent), default=0)
-    out["近48小时头部比峰值"] = round(rec_best / peak, 2) if peak else ""
-    other_hot = [v for v in recent if start and v["作者id"] != start["作者id"] and v["每小时"] >= hot_rate and v["赞"] >= hot_like / 2]
 
     def done(stage, advice, why):
         return {**out, "阶段": stage, "建议": advice, "理由": why}
 
-    tough = (med is not None and med < p["小号中位赞下限"]) or (rate is not None and rate < p["跟拍过千比例下限"])
-    hard = ""
-    if rate is not None:
-        hard = f"{word} {len(use)} 条里 {ok} 条过 {p['跟拍过线赞']} 赞"
-    if span >= p["常青跨度天"] and len(weeks) >= p["常青周数"] and in7 <= p["常青近7天占比上限"]:
-        week_best = max((v["赞"] for v in vs if age(v) <= 168), default=0)
-        why = f"跨 {span} 天，{len(weeks)} 个不同的周出过爆款，近 7 天最好的一条 {int(week_best)} 赞"
-        return done("常青", "可做长线", why + (f"；{hard}" if hard else ""))
     rising = [v for v in recent if v["每小时"] >= hot_rate and v["赞"] >= hot_like / 5]
     if not hits and not rising:
         return done("没起量", "不跟", f"没有一条到 {hot_like} 赞")
     if not hits:
-        return done("刚起", "盯着", f"{rising[0]['作者']} 每小时涨 {int(rising[0]['每小时'])} 赞，还没到爆点线")
-    since = (now - start["发布"]).total_seconds() / 3600
-    wave = {v["作者id"] for v in vs if v["发布"] >= start["发布"] and age(v) <= 168}
-    if len(wave) == 1 and len(vs) > 1:
+        return done("刚起", "盯着", f"{rising[0]['作者']} 每小时涨 {int(rising[0]['每小时'])} 赞，还没到爆款线")
+    if span >= p["常青跨度天"] and len(weeks) >= p["常青周数"] and in7 <= p["常青近7天占比上限"]:
+        week_best = max((v["赞"] for v in vs if age(v, now) <= 168), default=0)
+        why = f"半年内 {len(weeks)} 个不同的周出过爆款，近 7 天最好的一条 {int(week_best)} 赞；{words}"
+        return done("常青", {"好": "可做长线", "差": "不跟"}.get(grade, "盯着"), why)
+    since = age(start, now)
+    # B站 没人看的投稿太多，只数有水花的作者
+    seen = [v for v in vs if age(v, now) <= 168 and (plat != "B站" or not lvl.line or v["赞"] >= lvl.line)]
+    crowd = len({v["作者id"] for v in seen} | {start["作者id"]})
+    others = [v for v in recent if v["作者id"] != start["作者id"]]
+    if len({v["作者id"] for v in vs}) == 1:
         return done("单号在做", "盯着", f"近 7 天只有 {start['作者']} 一个号在发，还没人跟")
-    crowded = len(wave) >= p["挤满作者数"]
-    others = [v for v in recent if v["作者id"] != start["作者id"] and v["赞"] >= hot_like]
-    # 人还少、近 48 小时别人的新片也过了爆款线，就不算在退（头一条特别高时比例会失真）
-    if since > win and rec_best <= peak * p["在退比例"] and (crowded or not others):
-        ratio = f"{rec_best / peak:.0%}" if rec_best >= peak * 0.01 else "不到 1%"
-        why = f"近 {win} 小时最好的一条只有峰值的 {ratio}".replace("只有峰值的 不到", "不到峰值的") if recent else f"近 {win} 小时没搜到新片"
-        return done("在退", "不跟", why + (f"，{hard}" if hard else ""))
-    if crowded:
-        why = f"近 7 天已有 {len(wave)} 个作者" + (f"，{hard}" if hard else "")
-        if other_hot and not tough:
-            return done("已挤满", "改着跟", why + f"；近 48 小时 {max(other_hot, key=lambda v: v['每小时'])['作者']} 还在起量")
-        return done("已挤满", "不跟", why)
-    if since <= win:
-        if len(wave) >= p["报警作者数"]:
-            why = f"起点距今 {since:.0f} 小时，已有 {len(wave)} 个作者"
-            if rate is None:
-                return done("刚起", "改着跟", why + "，跟拍还太少，看不出普通号跟不跟得动")
-            return done("刚起", "改着跟" if tough else "跟", why + f"，{hard}")
-        return done("刚起", "盯着", f"起点距今 {since:.0f} 小时，只有 1 个作者，还没人跟")
-    why = f"起点距今 {since / 24:.1f} 天，{len(wave)} 个作者" + (f"，{hard}" if hard else "，跟拍还太少，看不出普通号跟不跟得动")
-    return done("正热", "改着跟" if tough or rate is None else "跟", why)
+    if since > win and not others:
+        if since > 168 or crowd >= p["挤满作者数"]:
+            return done("在退", "不跟", f"近 {win} 小时没搜到别人的新片")
+        return done("正热", "盯着", f"起点距今 {since / 24:.1f} 天，{crowd} 个作者，近 {win} 小时没搜到别人的新片")
+    if since > win and grade != "好" and rec_best <= peak * p["在退比例"]:
+        return done("在退", "不跟", f"近 {win} 小时最好的一条不到峰值的两成；{words}")
+    stage = "刚起" if since <= win else "已挤满" if crowd >= p["挤满作者数"] else "正热"
+    why = f"起点距今 {since / 24:.1f} 天，近 7 天 {crowd} 个作者；{words}"
+    if grade == "差":
+        return done(stage, "不跟", why)
+    if grade == "好":
+        return done(stage, "跟" if crowd < p["挤满作者数"] else "改着跟", why)
+    if grade == "平":
+        return done(stage, "改着跟" if crowd < p["太挤作者数"] else "不跟", why)
+    return done(stage, "改着跟" if since <= 2 * win else "盯着", why)
 
 
 def grams(title):
@@ -251,8 +327,36 @@ def write(path, rows):
         w.writerows(rows)
 
 
+def all_topics():
+    return list(csv.DictReader((ROOT / "02_题材表.csv").open(encoding="utf-8-sig")))
+
+
 def topics():
-    return [r for r in csv.DictReader((ROOT / "02_题材表.csv").open(encoding="utf-8-sig")) if r["状态"] == "跟踪"]
+    return [r for r in all_topics() if r["状态"] == "跟踪"]
+
+
+def radar(vids, run):
+    """这一批里 7 天内过了爆款线、又没归进任何题材的片子，每条都要有个判断，免得漏。"""
+    path, cols = ROOT / "05_雷达台账.csv", ["日期", "平台", "视频id", "赞", "粉丝", "发出小时", "作者", "标题", "判断", "短语", "B站近三天作者", "备注"]
+    book = list(csv.DictReader(path.open(encoding="utf-8-sig"))) if path.exists() else []
+    now = max(v["obs"][-1][0] for v in vids)
+    book = [r for r in book if (now.date() - dt.date.fromisoformat(r["日期"])).days <= 14]
+    done, pats = {r["视频id"] for r in book}, {(t["匹配"], t["排除"]) for t in all_topics()}
+    hit = lambda v: any(re.search(a, re.sub(r"\s", "", v["标题"]), re.I) and not (b and re.search(b, v["标题"], re.I)) for a, b in pats)
+    for plat in ("抖音", "B站"):
+        new = [v for v in vids if v["平台"] == plat and v["id"] not in done and v["发布"] and any(b.startswith(run) for b in v["批次"])
+               and age(v, now) <= 168 and v["赞"] >= P["爆点赞"][plat] and not v.get("搬运") and not hit(v)]
+        for v in sorted(new, key=lambda v: -v["赞"])[:40]:
+            book.append({"日期": f"{now:%Y-%m-%d}", "平台": plat, "视频id": v["id"], "赞": int(v["赞"]), "粉丝": "" if v["粉丝"] is None else int(v["粉丝"]),
+                         "发出小时": round(age(v, now)), "作者": v["作者"], "标题": v["标题"][:80]})
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, cols, restval="")
+        w.writeheader()
+        w.writerows(book)
+    todo = [r for r in book if not r.get("判断")]
+    for r in todo:
+        print(r["平台"], r["视频id"], f"{r['赞']}赞", f"粉{r['粉丝'] or '?'}", f"{r['发出小时']}小时", r["作者"], r["标题"][:50], sep="｜")
+    print(f"待判断 {len(todo)} 条 -> {path.name}")
 
 
 def match(v, t):
@@ -265,6 +369,9 @@ def main():
     if not vids:
         sys.exit("快照/ 是空的，先跑 python3 脚本/同步.py 取回")
     runs = sorted({b.rsplit("_", 1)[0] for v in vids for b in v["批次"]})
+    mark_copies(vids)
+    if sys.argv[1:2] == ["雷达"]:
+        return radar(vids, sys.argv[2] if len(sys.argv) > 2 else runs[-1])
     if sys.argv[1:2] == ["候选"]:
         run = sys.argv[2] if len(sys.argv) > 2 else runs[-1]
         rows = candidates(vids, run)
@@ -275,23 +382,25 @@ def main():
         print("->", out.relative_to(ROOT))
     elif sys.argv[1:2] == ["打分"]:
         now = max(v["obs"][-1][0] for v in vids)
-        rows, last = [], searched()
+        rows, last, lvl = [], searched(), Level(vids, all_topics())
         for t in topics():
             vs = [v for v in vids if match(v, t)]
             # 按这个题材最近一次深挖的时间打分。没搜就拿现在算，会把“没去搜”误判成“没人发”
             at = last.get((t["平台"], t["深挖搜索词"])) or last.get((t["平台"], ""), now)
-            r = {"题材": t["题材"], "平台": t["平台"], "分类": t["分类"], "跟法": t["跟法"], "数据截至": f"{at:%Y-%m-%d %H:%M}", **score(vs, at)}
+            r = {"题材": t["题材"], "平台": t["平台"], "分类": t["分类"], "跟法": t["跟法"], "数据截至": f"{at:%Y-%m-%d %H:%M}", **score(vs, at, lvl)}
             if t["不做的原因"]:
                 r.update(建议="不跟", 理由=f"{r['理由']}。{t['不做的原因']}")
             rows.append(r)
         advice = {"跟": 0, "改着跟": 1, "可做长线": 2, "盯着": 3, "不跟": 4, "继续看": 5}
         order = {"刚起": 0, "正热": 1, "单号在做": 2, "已挤满": 3, "常青": 4, "在退": 5, "没起量": 6, "样本不足": 7}
         banned = {t["题材"] for t in topics() if t["不做的原因"]}
-        rows.sort(key=lambda r: (advice[r["建议"]], r["题材"] in banned, order[r["阶段"]], -(r.get("最快每小时涨赞") or 0)))
+        rows.sort(key=lambda r: (advice[r["建议"]], r["题材"] in banned, order[r["阶段"]], -(r.get("跟拍水平") or 0) / P["跟拍水平"].get(r["平台"], (0, 1))[1], -(r.get("最快每小时涨赞") or 0)))
         out = ROOT / "打分表" / f"{runs[-1]}_打分.csv"
         write(out, rows)
         import 日报
-        print("->", 日报.build(rows, vids, now, runs[-1]).relative_to(ROOT))
+        last = sorted(f for f in (ROOT / "打分表").glob("*_打分.csv") if f.name < out.name)
+        before = list(csv.DictReader(last[-1].open(encoding="utf-8-sig"))) if last else []
+        print("->", 日报.build(rows, before, vids, now, runs[-1]).relative_to(ROOT))
         for r in rows:
             print(r["题材"], r["平台"], r["阶段"], r["建议"], r["理由"], sep="｜")
         print("->", out.relative_to(ROOT))
