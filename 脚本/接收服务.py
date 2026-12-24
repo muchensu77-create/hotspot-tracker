@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAP = ROOT / "快照"
+COPY = ROOT / "文案"
 CN = dt.timezone(dt.timedelta(hours=8))
 IDLE = 30 * 60
 MAX_BODY = 8 * 1024 * 1024
@@ -57,6 +58,15 @@ def xhs_time(note_id, label):
     return t if label and abs(t - label) <= dt.timedelta(hours=13) else label
 
 
+def append(out, head, rows):
+    out.parent.mkdir(exist_ok=True)
+    new = not out.exists()
+    with out.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
+        w = csv.writer(f)
+        w.writerows(([head] if new else []) + rows)
+    return f"{len(rows)} 条 -> {out.name}"
+
+
 def save(p, write_raw=True):
     run = re.sub(r"[^\w-]", "", str(p["run"]))[:40]
     plat = p["platform"] if p["platform"] in ("抖音", "小红书", "B站") else "其他"
@@ -67,6 +77,12 @@ def save(p, write_raw=True):
         raw = SNAP / "原始" / run
         raw.mkdir(parents=True, exist_ok=True)
         (raw / f"{plat}_{kw}_{tag}.json").write_text(json.dumps(p, ensure_ascii=False, indent=1), encoding="utf-8")
+    if p["platform"] == "抖音热榜":
+        return append(COPY / f"{run}_热榜.csv", ["抓取时间", "榜", "名次", "词条", "热度", "上榜时间"], [
+            [now.strftime("%Y-%m-%d %H:%M"), i["list"], i["rank"], i["word"], i["heat"],
+             dt.datetime.fromtimestamp(i["ct"], CN).strftime("%Y-%m-%d %H:%M") if i.get("ct") else ""] for i in p["items"]])
+    if plat == "抖音":  # 快照里的标题把换行压掉了，写文案要看分行，所以另存一份原文
+        append(COPY / f"{run}_简介.csv", ["视频id", "关联热点", "简介原文"], [[i["id"], i.get("hot", ""), i.get("desc") or ""] for i in p["items"]])
     out = SNAP / f"{run}_{plat}.csv"
     new = not out.exists()
     with out.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
@@ -96,7 +112,7 @@ def save(p, write_raw=True):
 
 def rebuild(run):
     files = sorted((SNAP / "原始" / run).glob("*.json"), key=lambda x: json.loads(x.read_text("utf-8"))["captured"])
-    for old in SNAP.glob(f"{run}_*.csv"):
+    for old in [*SNAP.glob(f"{run}_*.csv"), *COPY.glob(f"{run}_*.csv")]:
         old.unlink()
     for x in files:
         print(save(json.loads(x.read_text("utf-8")), write_raw=False))

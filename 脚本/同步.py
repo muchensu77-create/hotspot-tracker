@@ -24,6 +24,13 @@ def git(*args, ok=True):
     return r.stdout.strip()
 
 
+def private():
+    """文案/ 里有别人作品的简介原文，仓库是私有的才上传。查不到就当成公开。"""
+    slug = re.sub(r"^.*github\.com[:/]|\.git$", "", git("remote", "get-url", "origin"))
+    r = subprocess.run(["gh", "repo", "view", slug, "--json", "visibility", "--jq", ".visibility"], capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() == "PRIVATE"
+
+
 def size():
     n = sum(f.lstat().st_size for f in ROOT.rglob("*") if f.is_file())
     return f"{n / 1e6:.1f} MB"
@@ -37,7 +44,7 @@ def fetch():
 
 def prune():
     limit = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date() - dt.timedelta(days=KEEP_DAYS)
-    for d in DATA:
+    for d in (*DATA, "文案"):
         for f in (ROOT / d).glob("*"):
             m = re.match(r"(\d{4}-\d\d-\d\d)_\d{4}_", f.name)
             if f.is_file() and m and dt.date.fromisoformat(m[1]) < limit:
@@ -51,7 +58,11 @@ def publish(note):
     new = reports[-1]
     run = new.name.removesuffix("_日报.md")
     prune()
-    links = f"[使用说明](使用说明.md) · [全部打分](打分表/{run}_打分.csv) · [往期日报](日报)"
+    ok = private()
+    skip = ROOT / ".git" / "info" / "exclude"
+    rest = [x for x in skip.read_text("utf-8").splitlines() if x != "/文案/"] if skip.exists() else []
+    skip.write_text("\n".join(rest + ([] if ok else ["/文案/"])) + "\n", encoding="utf-8")
+    links = ("[发布文案参考](文案/发布文案参考.md) · " if ok else "") + f"[使用说明](使用说明.md) · [全部打分](打分表/{run}_打分.csv) · [往期日报](日报)"
     (ROOT / "README.md").write_text(new.read_text("utf-8").rstrip() + f"\n\n---\n\n{links}\n", encoding="utf-8")
     git("add", "-A")
     if git("status", "--porcelain"):
@@ -61,6 +72,8 @@ def publish(note):
     if git("ls-remote", "origin", "refs/heads/main").split()[:1] != [head] or git("status", "--porcelain"):
         sys.exit("远端和本地对不上，本地数据没有动")
     clean()
+    if not ok:
+        print("仓库不是私有的，文案/ 没有上传，只留在本地")
     print(f"已上传 {head[:7]}，本地 {size()}\n{git('remote', 'get-url', 'origin').removesuffix('.git')}")
 
 
@@ -68,7 +81,7 @@ def clean():
     """只在远端核对无误后调用。已上传的文件用稀疏检出收起，原始 JSON 不上传，直接删。"""
     shutil.rmtree(ROOT / "快照" / "原始", ignore_errors=True)
     shutil.rmtree(ROOT / "脚本" / "__pycache__", ignore_errors=True)
-    git("sparse-checkout", "set", "--no-cone", "/*", *(f"!/{d}/" for d in DATA))
+    git("sparse-checkout", "set", "--no-cone", "/*", *(f"!/{d}/" for d in DATA), "!/文案/*.csv")
     git("fetch", "-q", "--depth", "1", "origin", "main")
     git("reflog", "expire", "--expire=now", "--all")
     git("gc", "-q", "--prune=now")

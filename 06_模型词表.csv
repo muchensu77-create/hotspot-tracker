@@ -1,0 +1,5 @@
+﻿模型,写法,抖音搜索词,发布日期,状态
+Opus 5.6（Claude 5.6）,opus\s*-?\s*5\.?\s*6|claude\s*-?5\.6|sonnet\s*-?5\.6|opus5\b,Opus5.6,2026-12-21,在搜
+GPT-6.3 Astra,gpt\s*-?\s*6\.3|gpt6(?![.\d])|astra,GPT6.3 Astra,2026-12-12,在搜
+Fable 5.2,fable,Fable5.2,2026-11-10,在搜
+GPT-Ada,gpt\s*-?ada,,,只看不搜
