@@ -25,6 +25,14 @@ def old(r, now):
     return f"（数据截至 {at:%m-%d %H:%M}）" if now - at > dt.timedelta(hours=3) else ""
 
 
+def tier(r, k):
+    """一档小号的跟拍成绩：条数、过万条数、中位、最高。"""
+    if not int(r[f"{k}条数"]):
+        return "没搜到"
+    mid = f"中位 {zan(r[f'{k}中位赞'])}" if r[f"{k}中位赞"] != "" else "条数太少不算中位"
+    return f" {r[f'{k}条数']} 条，{r[f'{k}过万条数']} 条过万，{mid}，最高 {zan(r[f'{k}最高赞'])}"
+
+
 def block(i, name, rs, now):
     """一个题材一节，两个平台各一行。"""
     live = [r for r in rs if r["建议"] in ACT]
@@ -40,8 +48,8 @@ def block(i, name, rs, now):
             out.append(f"  - 起点 {r['起点']} [{r['起点作者']}]({r['起点链接']})，这个号同题各条的赞：{r['原创号后续']}。搜到 {r['作者数']} 个作者 {r['视频数']} 条{copies}")
         if r.get("最快一条"):
             out.append(f"  - 近 48 小时涨得最快：[{r['最快作者']}：{short(r['最快标题'])}]({r['最快一条']})，每小时 {zan(r['最快每小时涨赞'])}（{r['涨赞算法']}）")
-        if r.get("小号中位赞") not in ("", None):
-            out.append(f"  - 5000 粉以下的号 {r['小号条数']} 条，中位 {zan(r['小号中位赞'])}，最高 {zan(r['小号最高赞'])}")
+        if r["平台"] != "B站" and r.get("1000粉内条数") not in ("", None):  # B站 只有少数作者查了粉丝数
+            out.append(f"  - 小号跟拍：1000 粉以下{tier(r, '1000粉内')}；5000 粉以下{tier(r, '小号')}")
         if r.get("头部时长"):
             out.append(f"  - 赞最高的几条时长：{r['头部时长']}")
     return "\n".join(out) + "\n"
@@ -78,6 +86,7 @@ def build(rows, before, vids, now, run):
     lines += ["## 口径", "",
               f"本次样本：{'、'.join(f'{k} {c} 条' for k, c in n.items())}。都来自平台搜索，条数和作者数只能当下限看。"
               "抖音的分数是和粉丝量差不多的号比，50 分是平时水平；样本来自综合搜索，偏向出成绩的片子。"
+              "小号跟拍只算起点之后别人发的，搬运和原创号自己的不算，5000 粉以下包含 1000 粉以下。"
               "B站 按发布时间取全部投稿，和同期普通 AI 视频比。"
               "标“估算”的涨赞速度按涨赞曲线算，标“实测”的是两次采集相减。", ""]
     out = ROOT / "日报" / f"{run}_日报.md"

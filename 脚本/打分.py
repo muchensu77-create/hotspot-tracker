@@ -189,9 +189,6 @@ def score(vids, now, lvl, p=P):
     hot_like, hot_rate = p["爆点赞"][plat], p["爆点每小时赞"][plat]
     hits = [v for v in vs if v["赞"] >= hot_like]
     recent = [v for v in vs if age(v, now) <= win]
-    small = [v for v in vs if v["粉丝"] is not None and v["粉丝"] < p["小号粉丝上限"]]
-    small_old = [v for v in small if age(v, now) >= 12]
-    med = statistics.median(v["赞"] for v in small_old) if len(small_old) >= p["小号样本下限"] else None
     perday = defaultdict(int)
     for v in vs:
         perday[v["发布"].date()] += 1
@@ -202,9 +199,6 @@ def score(vids, now, lvl, p=P):
     out.update({
         "近7天每天新增": " ".join(str(perday[now.date() - dt.timedelta(days=i)]) for i in range(6, -1, -1)),
         "近48小时新作者": len({v["作者id"] for v in recent}), "最高赞": int(max(v["赞"] for v in vs)),
-        "小号条数": len(small), "小号中位赞": int(med) if med is not None else "",
-        "小号最高赞": int(max((v["赞"] for v in small), default=0)) if small else "",
-        "小号过万条数": sum(v["赞"] >= 10000 for v in small) if small else "",
     })
     # 一波热点的起点：最近一段没有断档（7 天）的爆点里最早那条
     start = None
@@ -221,6 +215,12 @@ def score(vids, now, lvl, p=P):
                     "原创号后续": "、".join(f"{v['赞'] / 1e4:.1f}万" if v["赞"] >= 10000 else str(int(v["赞"])) for v in own)})
     # 跟拍：不是原创号发的、起点之后的、不是搬运的
     follow = [v for v in vs if not start or v["发布"] > start["发布"] and v["作者id"] != start["作者id"]]
+    # 小号的跟拍成绩分两档列。发出不到 12 小时的计条数，不进中位数
+    for name, cap in (("小号", p["小号粉丝上限"]), ("1000粉内", 1000)) if any(v["粉丝"] is not None for v in follow) else ():
+        few = [v for v in follow if v["粉丝"] is not None and v["粉丝"] < cap]
+        ripe = [v["赞"] for v in few if age(v, now) >= 12]
+        out.update({f"{name}条数": len(few), f"{name}中位赞": int(statistics.median(ripe)) if len(ripe) >= p["小号样本下限"] else "",
+                    f"{name}最高赞": int(max(v["赞"] for v in few)) if few else "", f"{name}过万条数": sum(v["赞"] >= 10000 for v in few)})
     m, words = lvl.of(plat, follow, now)
     lo, hi = p["跟拍水平"].get(plat, (0, 1))
     grade = "看不出" if m is None else "差" if m < lo else "好" if m >= hi else "平"
