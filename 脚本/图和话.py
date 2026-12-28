@@ -120,6 +120,23 @@ def best(vs, key="赞"):
     return f"[{zan(v[key] or 0)}{'赞' if key == '赞' else '次转发'}]({v['链接']})（{v['作者']}，{v['发布']:%m-%d %H:%M}）"
 
 
+def collect(vids=None):
+    """跟踪中的每条图和话配上抖音成绩：[(表里那行, 抖音最近一次搜的时间, 成绩)]，没搜到的成绩是 None。日报和看板共用。"""
+    vids = [v for v in vids or S.load(hot=True) if v["平台"] == "抖音"]
+    when = {}
+    for v in vids:
+        for w in v["词"]:
+            when[w] = max(when.get(w, v["obs"][-1][0]), v["obs"][-1][0])
+    items = []
+    for t in table():
+        if t["状态"] == "跟踪":
+            at = when.get(t["搜索词"])
+            items.append((t, at, measure([v for v in vids if hit(v["标题"] + v["话题"], t)], at) if at else None))
+    order = {"刚起": 0, "正热": 1, "还没起量": 2, "在退": 3}
+    items.sort(key=lambda x: (order[x[2]["阶段"]] if x[2] else 4, -max((v["赞"] for v in x[2]["条"]), default=0) if x[2] else 0))
+    return items
+
+
 def section(now, run):
     """日报里的一栏。"""
     n = Counter("抖音" if r["榜"] in ("热榜", "上升") else r["榜"] for r in boards(run))
@@ -130,17 +147,7 @@ def section(now, run):
     live = [t for t in table() if t["状态"] == "跟踪"]
     if not live:
         return out + [f"今天没有。{look}。" if n else f"{look}。", ""]
-    vids = [v for v in S.load(hot=True) if v["平台"] == "抖音"]
-    when = {}
-    for v in vids:
-        for w in v["词"]:
-            when[w] = max(when.get(w, v["obs"][-1][0]), v["obs"][-1][0])
-    items = []
-    for t in live:
-        at = when.get(t["搜索词"])
-        items.append((t, at, measure([v for v in vids if hit(v["标题"] + v["话题"], t)], at) if at else None))
-    order = {"刚起": 0, "正热": 1, "还没起量": 2, "在退": 3}
-    items.sort(key=lambda x: (order[x[2]["阶段"]] if x[2] else 4, -max((v["赞"] for v in x[2]["条"]), default=0) if x[2] else 0))
+    items = collect()
     today = f"{now:%Y-%m-%d}"
     fresh = sum(t["收录日期"] == today for t in live)
     out += [f"{f'今天新收 {fresh} 条' if fresh else '今天没有新的'}，{look}。", ""]

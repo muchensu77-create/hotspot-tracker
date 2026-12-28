@@ -3,7 +3,7 @@
 
 用法：
   python3 同步.py 取回          开工前跑：拉最新内容，把快照、打分表、日报放回本地
-  python3 同步.py 发布 [说明]   跑完打分后跑：最新日报写进 README，上传，核对远端收到后清掉本地数据
+  python3 同步.py 发布 [说明]   跑完打分后跑：最新日报写进 README，生成手机看板，上传，核对远端收到后清掉本地数据
 """
 import datetime as dt
 import re
@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ("快照", "打分表", "日报")
+BOARD = "https://muchensu77-create.github.io/hotspot-tracker/"
 KEEP_DAYS = 14  # 仓库首页那一层只留 14 天，更早的在提交历史里
 
 
@@ -51,19 +52,30 @@ def prune():
                 f.unlink()
 
 
+def board():
+    """看板出错不拦日报，网页停在上一次的内容，页头写着更新时间。"""
+    try:
+        import 看板
+        看板.build()
+    except Exception as e:
+        print(f"看板没更新，日报照常上传：{type(e).__name__} {e}")
+
+
 def publish(note):
     reports = sorted((ROOT / "日报").glob("*_日报.md"))
     if not reports:
         sys.exit("日报/ 是空的，先跑 同步.py 取回 和 打分.py 打分")
     new = reports[-1]
     run = new.name.removesuffix("_日报.md")
+    board()  # 要在清旧快照之前，数字才和日报一致
     prune()
     ok = private()
     skip = ROOT / ".git" / "info" / "exclude"
     rest = [x for x in skip.read_text("utf-8").splitlines() if x != "/文案/"] if skip.exists() else []
     skip.write_text("\n".join(rest + ([] if ok else ["/文案/"])) + "\n", encoding="utf-8")
     links = ("[发布文案参考](文案/发布文案参考.md) · " if ok else "") + f"[使用说明](使用说明.md) · [全部打分](打分表/{run}_打分.csv) · [往期日报](日报)"
-    (ROOT / "README.md").write_text(new.read_text("utf-8").rstrip() + f"\n\n---\n\n{links}\n", encoding="utf-8")
+    title, _, body = new.read_text("utf-8").rstrip().partition("\n")
+    (ROOT / "README.md").write_text(f"{title}\n\n[手机看板]({BOARD})\n{body}\n\n---\n\n{links}\n", encoding="utf-8")
     git("add", "-A")
     if git("status", "--porcelain"):
         git("commit", "-q", "-m", note or f"更新 {run} 日报")
@@ -74,7 +86,7 @@ def publish(note):
     clean()
     if not ok:
         print("仓库是公开的，文案/ 没有上传，只留在本地")
-    print(f"已上传 {head[:7]}，本地 {size()}\n{git('remote', 'get-url', 'origin').removesuffix('.git')}")
+    print(f"已上传 {head[:7]}，本地 {size()}\n{git('remote', 'get-url', 'origin').removesuffix('.git')}\n看板 {BOARD}，一两分钟后更新")
 
 
 def clean():

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-title" content="热点看板">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101216" media="(prefers-color-scheme: dark)">
+<title>热点看板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d43a1c'/%3E%3Cpath d='M8 24v-5M16 24V8M24 24V14' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f3f4f6; --card: #ffffff; --ink: #16181d; --soft: #5d636e; --line: #e2e4e9; --mute: #c3c8d1; --wash: #eceef2;
+  --heat: #d43a1c; --heat-wash: #fdebe6; --heat-ink: #a82a10;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #101216; --card: #1a1d23; --ink: #eceef2; --soft: #9ba2af; --line: #2b2f38; --mute: #4b515e; --wash: #262a32;
+    --heat: #f2603f; --heat-wash: #3a1e17; --heat-ink: #ff9b82;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--page); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-text-size-adjust: 100%; padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+a { color: inherit; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+header.wrap { padding-top: calc(20px + env(safe-area-inset-top)); padding-bottom: 6px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+h1 { white-space: nowrap; font-size: 24px; line-height: 1.2; letter-spacing: .01em; }
+time { white-space: nowrap; color: var(--soft); font-size: 14px; text-align: right; }
+
+nav { position: sticky; top: 0; z-index: 2; background: var(--page); border-bottom: 1px solid var(--line); }
+nav div { display: flex; gap: 24px; }
+nav button { appearance: none; border: 0; background: none; color: var(--soft); font: inherit; font-size: 17px; padding: 11px 0 9px; min-height: 46px; border-bottom: 3px solid transparent; cursor: pointer; }
+nav button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-color: var(--heat); }
+:focus-visible { outline: 2px solid var(--heat); outline-offset: 2px; border-radius: 4px; }
+
+[role="tabpanel"] { padding-top: 16px; }
+.js [role="tabpanel"]:not(.on) { display: none; }
+h2, .rest > summary { font-size: 18px; line-height: 1.3; font-weight: 600; margin: 20px 0 10px; }
+section:first-child h2 { margin-top: 0; }
+small { font-size: 14px; font-weight: 400; color: var(--soft); margin-left: 8px; }
+.cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); align-items: start; }
+
+article { background: var(--card); border-radius: 12px; padding: 16px 16px 0; min-width: 0; }
+h3 { font-size: 17px; line-height: 1.4; font-weight: 600; text-wrap: pretty; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { font-size: 13px; line-height: 1.5; padding: 1px 8px; border-radius: 5px; background: var(--wash); color: var(--soft); }
+.chip.new { background: var(--heat); color: #fff; }
+.chip.hot { background: var(--heat-wash); color: var(--heat-ink); }
+.chip.move { background: none; box-shadow: inset 0 0 0 1px var(--mute); }
+dl { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 8px; margin-top: 14px; }
+dt { font-size: 12px; color: var(--soft); white-space: nowrap; }
+dd { font-size: 20px; line-height: 1.3; font-weight: 600; white-space: nowrap; }
+
+@media (max-width: 350px) { dl { gap: 6px; } dt { font-size: 11px; } dd { font-size: 17px; } }
+
+.chart { margin-top: 14px; }
+.chart p { display: flex; justify-content: space-between; font-size: 12px; color: var(--soft); }
+.chart output { color: var(--ink); }
+.bars { display: flex; align-items: flex-end; height: 64px; margin-top: 6px; border-bottom: 1px solid var(--mute); touch-action: pan-y; }
+.bars i { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.bars i[data-t]::before { content: ""; width: min(24px, 100% - 4px); height: var(--h); min-height: 2px; background: var(--mute); border-radius: 4px 4px 0 0; }
+.bars i.now::before { background: var(--heat); }
+.bars.pick i[data-t]:not(.sel)::before { opacity: .45; }
+.chart .axis { margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+summary { cursor: pointer; list-style: none; display: flex; align-items: center; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; width: 7px; height: 7px; margin: -4px 3px 0 auto; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+details[open] > summary::after { transform: rotate(-135deg); margin-top: 4px; }
+article details { margin: 12px -16px 0; border-top: 1px solid var(--line); }
+article summary { min-height: 46px; padding: 0 16px; font-size: 15px; color: var(--soft); }
+article details > p { padding: 0 16px 10px; font-size: 15px; overflow-wrap: anywhere; }
+article details > p b { display: block; font-size: 12px; font-weight: 400; color: var(--soft); }
+.works { list-style: none; padding: 0; }
+.works li { border-top: 1px solid var(--line); }
+.works a { display: grid; grid-template-columns: 6em 1fr; column-gap: 8px; padding: 10px 16px; text-decoration: none; }
+.works b { font-size: 13px; font-weight: 400; color: var(--soft); line-height: 1.7; }
+.works span { font-size: 15px; overflow-wrap: anywhere; }
+.works em { grid-column: 2; font-style: normal; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+
+.rest { margin-top: 20px; }
+.rest > summary { min-height: 46px; margin: 0; border-top: 1px solid var(--line); }
+.rest ul { list-style: none; padding: 0; }
+.rest li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+.rest b { font-size: 15px; font-weight: 600; }
+.rest span, .rest p { font-size: 13px; color: var(--soft); }
+.rest p { grid-column: 1 / -1; }
+.none { color: var(--soft); padding: 24px 0; }
+footer { display: flex; flex-wrap: wrap; gap: 0 24px; margin-top: 24px; border-top: 1px solid var(--line); }
+footer a { font-size: 15px; padding: 12px 0; }
+</style>
+</head>
+<body>
+<header class="wrap"><h1>热点看板</h1><time data-at="__EPOCH__">__TIME__ 更新</time></header>
+<nav aria-label="栏目"><div class="wrap" role="tablist">
+<button role="tab" id="t-pics" aria-controls="p-pics" aria-selected="true">图和话</button>
+<button role="tab" id="t-dy" aria-controls="p-dy" aria-selected="false">抖音题材</button>
+<button role="tab" id="t-bili" aria-controls="p-bili" aria-selected="false">B站题材</button>
+</div></nav>
+<main class="wrap">
+<div role="tabpanel" id="p-pics" aria-labelledby="t-pics" class="on">__PICS__</div>
+<div role="tabpanel" id="p-dy" aria-labelledby="t-dy">__DY__</div>
+<div role="tabpanel" id="p-bili" aria-labelledby="t-bili">__BILI__</div>
+<footer><a href="__DAILY__">日报全文</a><a href="__REPO__/tree/main/日报">往期日报</a></footer>
+</main>
+<script>
+document.documentElement.classList.add('js');
+const tabs = [...document.querySelectorAll('[role=tab]')];
+function show(key, save) {
+  if (!tabs.some(t => t.id === 't-' + key)) return;
+  for (const t of tabs) {
+    const on = t.id === 't-' + key;
+    t.setAttribute('aria-selected', on);
+    t.tabIndex = on ? 0 : -1;
+    document.getElementById('p-' + t.id.slice(2)).classList.toggle('on', on);
+  }
+  if (save) { history.replaceState(null, '', '#' + key); scrollTo(0, 0); }
+}
+tabs.forEach((t, i) => {
+  t.onclick = () => show(t.id.slice(2), true);
+  t.onkeydown = e => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) { const n = tabs[(i + step + tabs.length) % tabs.length]; n.focus(); n.click(); }
+  };
+});
+show(location.hash.slice(1) || 'pics');
+
+const time = document.querySelector('time');
+const hours = Math.floor((Date.now() / 1000 - time.dataset.at) / 3600);
+time.textContent += hours < 1 ? '，刚刚' : hours < 48 ? `，${hours} 小时前` : `，${Math.floor(hours / 24)} 天前`;
+
+for (const bars of document.querySelectorAll('.bars')) {
+  const out = bars.parentNode.querySelector('output'), first = out.textContent;
+  const pick = e => {
+    const i = bars.children[Math.min(bars.children.length - 1, Math.max(0, Math.floor((e.clientX - bars.getBoundingClientRect().left) / bars.clientWidth * bars.children.length)))];
+    bars.querySelector('.sel')?.classList.remove('sel');
+    bars.classList.toggle('pick', !!i.dataset.t);
+    i.classList.toggle('sel', !!i.dataset.t);
+    out.textContent = i.dataset.t || first;
+  };
+  bars.onpointerdown = bars.onpointermove = pick;
+  bars.onpointerleave = e => {
+    if (e.pointerType !== 'mouse') return;
+    bars.classList.remove('pick');
+    out.textContent = first;
+  };
+}
+</script>
+</body>
+</html>
