@@ -77,7 +77,7 @@ def save(p, write_raw=True):
         raw = SNAP / "原始" / run
         raw.mkdir(parents=True, exist_ok=True)
         (raw / f"{plat}_{kw}_{tag}.json").write_text(json.dumps(p, ensure_ascii=False, indent=1), encoding="utf-8")
-    if p["platform"] == "抖音热榜":
+    if p["platform"] in ("抖音热榜", "微博热榜"):
         return append(COPY / f"{run}_热榜.csv", ["抓取时间", "榜", "名次", "词条", "热度", "上榜时间"], [
             [now.strftime("%Y-%m-%d %H:%M"), i["list"], i["rank"], i["word"], i["heat"],
              dt.datetime.fromtimestamp(i["ct"], CN).strftime("%Y-%m-%d %H:%M") if i.get("ct") else ""] for i in p["items"]])

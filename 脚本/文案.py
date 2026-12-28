@@ -191,7 +191,7 @@ def main():
             link[v["热点"]].append(v)
     link = sorted(((k, x) for k, x in link.items() if AI.search(k)), key=lambda kv: (-len(kv[1]), -max(v["赞"] for v in kv[1])))
     boards = sorted(COPY.glob("*_热榜.csv"))
-    hot = list(csv.DictReader(boards[-1].open(encoding="utf-8-sig"))) if boards else []
+    hot = [r for r in csv.DictReader(boards[-1].open(encoding="utf-8-sig")) if r["榜"] in ("热榜", "上升")] if boards else []
 
     good = [v for v in both if v["赞"] >= HOT and v["题"]]
     lens = [len(v["题"]) for v in good if len(v["题"]) <= 30]

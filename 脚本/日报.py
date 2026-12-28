@@ -4,6 +4,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import 图和话
+
 ROOT = Path(__file__).resolve().parent.parent
 SHOW = 6
 ACT = ("跟", "改着跟", "盯着", "可做长线")
@@ -78,6 +80,7 @@ def build(rows, before, vids, now, run):
         if not n[p]:
             lines += [f"{p}这次没有采到，下面{p}的判断用的是 {max(r['数据截至'] for r in rows if r['平台'] == p)[5:]} 的数据。", ""]
     diff = changes(rows, before)
+    lines += 图和话.section(now, run)
     lines += ["## 和上一份比", ""] + (diff or ["建议都没变。"]) + [""]
     lines += [block(i, x, [r for r in rows if r["题材"] == x], now) for i, x in enumerate(main, 1)]
     if rest:
@@ -88,6 +91,7 @@ def build(rows, before, vids, now, run):
               "抖音的分数是和粉丝量差不多的号比，50 分是平时水平；样本来自综合搜索，偏向出成绩的片子。"
               "小号跟拍只算起点之后别人发的，搬运和原创号自己的不算，5000 粉以下包含 1000 粉以下。"
               "B站 按发布时间取全部投稿，和同期普通 AI 视频比。"
+              "图和话那一栏按标题匹配，阶段用抖音 1 万赞的爆款线算；片子是不是 AI 做的按平台的 AI 声明和标签数。"
               "标“估算”的涨赞速度按涨赞曲线算，标“实测”的是两次采集相减。", ""]
     out = ROOT / "日报" / f"{run}_日报.md"
     out.write_text("\n".join(lines), encoding="utf-8")

@@ -34,12 +34,12 @@ def num(x):
     return float(x) if x not in ("", None) else None
 
 
-def load(files=None):
-    """按平台+视频 id 合并多次快照。obs 是 [(抓取时间, 赞)]。"""
+def load(files=None, hot=False):
+    """按平台+视频 id 合并多次快照。obs 是 [(抓取时间, 赞)]。搜“图和话”得到的多半不是 AI 视频，hot=True 才带上。"""
     vids = {}
     for f in sorted(files or (ROOT / "快照").glob("*.csv")):
         for r in csv.DictReader(f.open(encoding="utf-8-sig")):
-            if num(r["赞"]) is None:
+            if num(r["赞"]) is None or r["筛选"] == "图话" and not hot:
                 continue
             k = (r["平台"], r["视频id"])
             v = vids.setdefault(k, {"平台": r["平台"], "id": r["视频id"], "obs": [], "词": set(), "批次": set(), "筛选": set()})
@@ -49,7 +49,7 @@ def load(files=None):
             v["筛选"].add(r["筛选"])
             new = dict(标题=r["标题"], 话题=r["话题"], 作者=r["作者"], 作者id=r["作者id"] or r["作者"], 粉丝=num(r["粉丝数"]),
                        发布=ptime(r["发布时间"]) if r["发布时间"] else None, 时长=r["时长秒"], 屏=r["横竖屏"], 链接=r["链接"],
-                       播放=num(r.get("播放")), 转=num(r.get("转")), 藏=num(r.get("藏")), 投币=num(r.get("投币")))
+                       播放=num(r.get("播放")), 转=num(r.get("转")), 藏=num(r.get("藏")), 投币=num(r.get("投币")), AI声明=r.get("AI声明"))
             v.update({a: b for a, b in new.items() if b not in (None, "") or a not in v})  # 后抓的空值不覆盖先抓的
     for v in vids.values():
         v["obs"].sort()
@@ -62,6 +62,8 @@ def searched():
     last = {}
     for f in (ROOT / "快照").glob("*.csv"):
         for r in csv.DictReader(f.open(encoding="utf-8-sig")):
+            if r["筛选"] == "图话":
+                continue
             t = ptime(r["抓取时间"])
             for k in ((r["平台"], r["关键词"]), (r["平台"], "")):
                 last[k] = max(last.get(k, t), t)
